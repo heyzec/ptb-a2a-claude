@@ -1,0 +1,7 @@
+[project]
+name = "ptb-a2a-claude"
+version = "0.1.0"
+description = "Telegram bot that talks to Claude over A2A"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
