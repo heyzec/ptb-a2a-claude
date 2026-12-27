@@ -1,6 +1,6 @@
 # See uv2nix docs: https://pyproject-nix.github.io/uv2nix/
 {
-  description = "Python dev shell using uv2nix declaratively";
+  description = "Dev shell for ptb-a2a-claude, built with uv2nix";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     pyproject-nix = {
@@ -23,13 +23,9 @@
   outputs = {nixpkgs, ...} @ inputs: let
     systems = ["x86_64-linux" "aarch64-darwin"];
 
-    mkVenv = pkgs: let
+    mkPythonEnv = pkgs: let
       python = pkgs.python3;
-      workspaceRoot = pkgs.lib.sourceByRegex ./. [
-        "pyproject.toml"
-        "uv.lock"
-      ];
-      workspace = inputs.uv2nix.lib.workspace.loadWorkspace {inherit workspaceRoot;};
+      workspace = inputs.uv2nix.lib.workspace.loadWorkspace {workspaceRoot = ./.;};
       overlay = workspace.mkPyprojectOverlay {
         sourcePreference = "wheel";
       };
@@ -40,45 +36,41 @@
           overlay
         ]
       );
-    in
-      pythonSet.mkVirtualEnv "py-venv" workspace.deps.default;
+      editableOverlay = workspace.mkEditablePyprojectOverlay {
+        root = "$REPO_ROOT"; # env var pointing to editable root directory
+      };
+      editablePythonSet = pythonSet.overrideScope editableOverlay;
+    in {
+      venv = editablePythonSet.mkVirtualEnv "py-venv" workspace.deps.default;
+      python = editablePythonSet.python;
+    };
   in {
     devShells = nixpkgs.lib.genAttrs systems (system: {
       default = let
         pkgs = nixpkgs.legacyPackages.${system};
-        venv = mkVenv pkgs;
+        pythonEnv = mkPythonEnv pkgs;
       in (pkgs.mkShellNoCC {
-        packages = with pkgs; [
-          uv
-          venv
-          basedpyright
-        ];
+        packages =
+          [pythonEnv.venv]
+          ++ (with pkgs; [
+            uv
+            basedpyright
+            ruff
+          ]);
 
-        # https://pyproject-nix.github.io/uv2nix/usage/getting-started.html
         env = {
           UV_NO_SYNC = "1"; # uv to not install .venv (same as --no-sync)
-          UV_PYTHON = pkgs.python3.interpreter; # uv to use Nix's interpreter (must match mkVenv)
+          UV_PYTHON = pythonEnv.python.interpreter; # uv to use Nix's interpreter (must match mkVenv)
           UV_PYTHON_DOWNLOADS = "never"; # uv to not manage Python interpreters
         };
 
         shellHook = ''
           # Eliminate side effects from Nixpkgs Python builders
           unset PYTHONPATH
+          # Tell venv where are the directory editable packages
+          export REPO_ROOT=$(git rev-parse --show-toplevel)
         '';
       });
     });
-    # Uncomment and define below when needed
-    # packages = nixpkgs.lib.genAttrs systems (system: {
-    #   default = let
-    #     pkgs = nixpkgs.legacyPackages.${system};
-    #     venv = mkVenv pkgs;
-    #   in
-    #     pkgs.writeShellApplication {
-    #       name = "app";
-    #       text = ''
-    #         exec ${venv}/bin/python main.py "$@"
-    #       '';
-    #     };
-    # });
   };
 }

@@ -1,0 +1,27 @@
+"""Progress events that AgentClient.progress() yields to A2AHandler."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Step:
+    """A tool step from the tool-progress extension."""
+
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Line:
+    """Plain progress text from a status update that doesn't carry the extension."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Answer:
+    """The final answer text, always the last item from progress()."""
+
+    text: str
