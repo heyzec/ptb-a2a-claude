@@ -14,6 +14,7 @@ from .agent.context_store import ContextStore
 from .agent.db_task_store import DbTaskStore
 from .claude.claude_runner import ClaudeRunner
 from .claude.db_session_store import DbSessionStore
+from .claude.tools import ToolConfig
 from .config import ClaudeConfig
 
 
@@ -46,9 +47,15 @@ def build_card(url: str) -> AgentCard:
 class AgentService:
     """Serve an AI agent (currently Claude) as an A2A agent, over HTTP or in-process."""
 
-    def __init__(self, config: ClaudeConfig, pool: AsyncConnectionPool, url: str = "") -> None:
+    def __init__(
+        self,
+        config: ClaudeConfig,
+        pool: AsyncConnectionPool,
+        url: str = "",
+        tool_config: ToolConfig | None = None,
+    ) -> None:
         self._pool = pool
-        runner = ClaudeRunner(config, DbSessionStore(pool))
+        runner = ClaudeRunner(config, DbSessionStore(pool), tool_config)
         self.card = build_card(url)
         self._request_handler = DefaultRequestHandler(
             agent_executor=ClaudeExecutor(runner, ContextStore(pool)),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,6 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
-    HookMatcher,
     ResultMessage,
     SessionStore,
     TextBlock,
@@ -21,12 +19,11 @@ from claude_agent_sdk import (
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
-    create_sdk_mcp_server,
-    tool,
 )
 
 from ..config import ClaudeConfig
 from .events import Done, Event, Text, Thinking, ToolCall, ToolResult
+from .tools import ToolBuilder, ToolConfig
 
 logger = logging.getLogger(__name__)
 
@@ -62,63 +59,59 @@ class Turn:
     session_id: str
 
 
-@tool("get_time", "Return the server's current local time in ISO 8601.", {})
-async def get_time(_args: dict[str, Any]) -> dict[str, Any]:
-    return {"content": [{"type": "text", "text": datetime.now().isoformat()}]}
-
-
-TOOLS = create_sdk_mcp_server(name="chat_tools", tools=[get_time])
-ALLOWED_TOOLS = ["mcp__chat_tools__get_time"]
-
-
-async def _deny_unlisted_tools(
-    input_data: Any, _tool_use_id: str | None, _context: Any
-) -> dict[str, Any]:
-    """Refuse any tool call that is not on ALLOWED_TOOLS."""
-    if input_data.get("tool_name") in ALLOWED_TOOLS:
-        return {}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": "This tool is not enabled for this agent.",
-        }
-    }
-
-
 class ClaudeRunner:
     """Stateless runner (wrt to session)"""
+
+    # Note: Each AgentService creates this class once.
 
     def __init__(
         self,
         config: ClaudeConfig | None = None,
         session_store: SessionStore | None = None,
+        tool_config: ToolConfig | None = None,
     ) -> None:
         self._config = config or ClaudeConfig()
         self._store = session_store
+        self._tool_builder = ToolBuilder.from_config(tool_config)
 
     def _options(self, session_id: str | None) -> ClaudeAgentOptions:
         config = self._config
         return ClaudeAgentOptions(
+            # ========================================
+            # Basics
+            # ========================================
+            cli_path=config.cli_path,
             cwd=config.project_dir or Path.cwd(),
             system_prompt=config.system_prompt,
-            session_store=self._store,
-            resume=session_id,
             # Empty list skips CLAUDE.md and settings files
             setting_sources=[],
-            # Built-in tools off; only the MCP tools in ALLOWED_TOOLS are usable
-            tools=[],
-            mcp_servers={"chat_tools": TOOLS},
-            allowed_tools=ALLOWED_TOOLS,
-            hooks={"PreToolUse": [HookMatcher(hooks=[_deny_unlisted_tools])]},
+            # effort="high",  # testing
+            max_turns=config.max_turns,
+            max_budget_usd=config.max_budget_usd,
+            session_store=self._store,
+            resume=session_id,
             # Ask for summarized thinking text; the default returns empty thinking blocks
             thinking={"type": "adaptive", "display": "summarized"},
             # Emit StreamEvent deltas as they arrive; complete blocks still come as AssistantMessage
             include_partial_messages=True,
-            # effort="high",  # testing
-            max_turns=config.max_turns,
-            max_budget_usd=config.max_budget_usd,
-            cli_path=config.cli_path,
+            # ========================================
+            # Tool exposure
+            # ========================================
+            # Built-in tools selected for this run; none by default
+            tools=self._tool_builder.build_tools(),
+            mcp_servers=self._tool_builder.build_mcp_servers(),
+            # Only the servers above; ignore the user's own and project MCP configs
+            strict_mcp_config=True,
+            # ========================================
+            # Tool approvals
+            # ========================================
+            hooks={"PreToolUse": [self._tool_builder.build_pre_tool_use_hook_guard()]},
+            disallowed_tools=self._tool_builder.build_disallowed_tools(),
+            allowed_tools=self._tool_builder.build_allowed_tools(),
+            can_use_tool=self._tool_builder.build_can_use_tool(),
+            # ========================================
+            # Extras
+            # ========================================
         )
 
     async def stream(

@@ -24,6 +24,8 @@ class ClaudeExecutor(AgentExecutor):
     """Our implementation of A2A's AgentExecutor interface.
     Runs one Claude turn per A2A message."""
 
+    # Note: Each AgentService creates this class once.
+
     def __init__(self, runner: ClaudeRunner, contexts: ContextStore) -> None:
         self._runner = runner
         self._contexts = contexts

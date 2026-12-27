@@ -1,17 +1,25 @@
 """Telegram bot with the agent in the same process. No server is needed."""
 
 import os
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from telegram.ext import Application
 
-from a2a_claude import AgentService, ClaudeConfig
+from a2a_claude import AgentService, BuiltinTool, ClaudeConfig, ToolConfig, tool
 from ptb_a2a import A2AHandler, AgentClient
 
 SYSTEM_PROMPT = "You are a concise assistant."
+
+
+@tool("get_time", "Return the server's current local time in ISO 8601.", {})
+async def get_time(_args: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": datetime.now().isoformat()}]}
+
 
 pool = AsyncConnectionPool[AsyncConnection[TupleRow]](
     os.environ["DATABASE_URL"], kwargs={"connect_timeout": 10}, open=False
@@ -19,6 +27,11 @@ pool = AsyncConnectionPool[AsyncConnection[TupleRow]](
 service = AgentService(
     ClaudeConfig(system_prompt=SYSTEM_PROMPT, project_dir=Path.cwd()),
     pool,
+    tool_config=ToolConfig(
+        builtins=list(BuiltinTool),
+        mcp_config=Path(__file__).with_name("mcp.json"),
+        local_tools={"chat_tools": [get_time]},
+    ),
 )
 
 
