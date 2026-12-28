@@ -12,6 +12,8 @@ from .markdown import to_markdown_v2
 
 # chat_data key holding the server's contextId for this chat
 CONTEXT_KEY = "a2a_context_id"
+# bot_data key mapping every contextId (all chats) to name of the chat that started it
+CONTEXTS_KEY = "a2a_contexts"
 # seconds between progress edits (Telegram has rate limit)
 EDIT_GAP = 0.5
 # first line of the progress message
@@ -71,6 +73,11 @@ class A2AHandler(BaseHandler):
         async for item in self._client.progress(context_id, update.message.text):
             if isinstance(item, ContextAssigned):
                 context.chat_data[CONTEXT_KEY] = item.context_id
+                chat = update.effective_chat
+                context.bot_data.setdefault(CONTEXTS_KEY, {})[item.context_id] = (
+                    chat.title
+                    or chat.full_name  # group title, or the user's name in a DM
+                )
                 continue
             if isinstance(item, Answer):
                 answer = item.text
@@ -109,3 +116,23 @@ async def reset_conversation(update: Update, context: CallbackContext) -> None:
     """Forget this chat's context; next message starts a new conversation."""
     context.chat_data.pop(CONTEXT_KEY, None)
     await update.message.reply_text("Started a new conversation.")
+
+
+async def switch_conversation(update: Update, context: CallbackContext) -> None:
+    """Lists every chat's conversations or > moves this chat to number n."""
+    contexts: dict[str, str] = context.bot_data.get(CONTEXTS_KEY, {})
+    ids = list(contexts)
+    current = context.chat_data.get(CONTEXT_KEY)
+    if not context.args:
+        lines = [
+            f"{n}. {contexts[c]} · {c[:8]}{' ◀' if c == current else ''}"
+            for n, c in enumerate(ids, 1)
+        ]
+        await update.message.reply_text("\n".join(lines) or "No conversations yet.")
+        return
+    try:
+        context.chat_data[CONTEXT_KEY] = ids[int(context.args[0]) - 1]
+    except (ValueError, IndexError):
+        await update.message.reply_text("No such conversation.")
+        return
+    await update.message.reply_text(f"Switched to {context.args[0]}.")

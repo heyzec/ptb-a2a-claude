@@ -11,7 +11,7 @@ from psycopg_pool import AsyncConnectionPool
 from telegram.ext import Application, CommandHandler
 
 from a2a_claude import AgentService, BuiltinTool, ClaudeConfig, ToolConfig, tool
-from ptb_a2a import A2AHandler, AgentClient, reset_conversation
+from ptb_a2a import A2AHandler, AgentClient, reset_conversation, switch_conversation
 
 SYSTEM_PROMPT = "You are a concise assistant."
 
@@ -40,6 +40,7 @@ async def post_init(app: Application) -> None:
     client = AgentClient.local(service)
     app.add_handler(A2AHandler(client))
     app.add_handler(CommandHandler("reset", reset_conversation))
+    app.add_handler(CommandHandler("switch", switch_conversation))
 
 
 async def post_shutdown(app: Application) -> None:
