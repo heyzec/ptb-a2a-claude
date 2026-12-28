@@ -17,7 +17,7 @@ from google.protobuf.json_format import MessageToDict
 
 from extensions.tool_progress import ToolProgressExtension
 
-from .events import Answer, Line, Step
+from .events import AgentEvent, Answer, ContextAssigned, Line, Step
 from .local_a2a_client import LocalA2AClient
 
 if TYPE_CHECKING:
@@ -56,9 +56,9 @@ class AgentClient:
         return answer
 
     async def progress(
-        self, context_id: str, text: str
-    ) -> AsyncIterator[Step | Line | Answer]:
-        """Yield progress as it arrives, then the final answer as the last item."""
+        self, context_id: str | None, text: str
+    ) -> AsyncIterator[AgentEvent]:
+        """Yield events from the server, e.g. progress and answers from the server."""
         message = new_text_message(text, context_id=context_id, role=Role.ROLE_USER)
         # TODO(claude): request the tool-progress extension here
         events = self._client.send_message(SendMessageRequest(message=message))
@@ -66,6 +66,11 @@ class AgentClient:
         async for event in events:
             logger.debug("a2a event: %s", MessageToDict(event))
             kind = event.WhichOneof("payload")
+            if context_id is None and kind is not None:
+                context_id = getattr(
+                    event, kind
+                ).context_id  # all payloads have context_id
+                yield ContextAssigned(context_id)
             if kind == "status_update":
                 message = event.status_update.status.message
                 data = ToolProgressExtension.payload_of(message)

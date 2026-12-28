@@ -7,6 +7,13 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class ContextAssigned:
+    """When the server assigns a contextId."""
+
+    context_id: str
+
+
+@dataclass(frozen=True)
 class Step:
     """A tool step from the tool-progress extension."""
 
@@ -25,3 +32,6 @@ class Answer:
     """The final answer text, always the last item from progress()."""
 
     text: str
+
+
+AgentEvent = ContextAssigned | Step | Line | Answer

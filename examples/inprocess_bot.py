@@ -8,10 +8,10 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
-from telegram.ext import Application
+from telegram.ext import Application, CommandHandler
 
 from a2a_claude import AgentService, BuiltinTool, ClaudeConfig, ToolConfig, tool
-from ptb_a2a import A2AHandler, AgentClient
+from ptb_a2a import A2AHandler, AgentClient, reset_conversation
 
 SYSTEM_PROMPT = "You are a concise assistant."
 
@@ -39,6 +39,7 @@ async def post_init(app: Application) -> None:
     await service.open()
     client = AgentClient.local(service)
     app.add_handler(A2AHandler(client))
+    app.add_handler(CommandHandler("reset", reset_conversation))
 
 
 async def post_shutdown(app: Application) -> None:

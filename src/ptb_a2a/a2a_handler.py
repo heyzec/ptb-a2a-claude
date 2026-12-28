@@ -7,9 +7,11 @@ from telegram.error import BadRequest, RetryAfter
 from telegram.ext import BaseHandler, CallbackContext
 
 from .agent_client import AgentClient
-from .events import Answer, Step
+from .events import Answer, ContextAssigned, Step
 from .markdown import to_markdown_v2
 
+# chat_data key holding the server's contextId for this chat
+CONTEXT_KEY = "a2a_context_id"
 # seconds between progress edits (Telegram has rate limit)
 EDIT_GAP = 0.5
 # first line of the progress message
@@ -65,7 +67,11 @@ class A2AHandler(BaseHandler):
         answer = ""
         text = last_text = PROGRESS_HEADER
         last_edit = 0.0
-        async for item in self._client.progress(str(chat_id), update.message.text):
+        context_id = context.chat_data.get(CONTEXT_KEY)  # None: new conversation
+        async for item in self._client.progress(context_id, update.message.text):
+            if isinstance(item, ContextAssigned):
+                context.chat_data[CONTEXT_KEY] = item.context_id
+                continue
             if isinstance(item, Answer):
                 answer = item.text
                 continue
@@ -97,3 +103,9 @@ class A2AHandler(BaseHandler):
             print(f"BadRequest sending Markdown, falling back to plain text: {exc}")
             # Telegram rejects some Markdown (e.g. an unmatched underscore); send plain text instead
             await send(answer)
+
+
+async def reset_conversation(update: Update, context: CallbackContext) -> None:
+    """Forget this chat's context; next message starts a new conversation."""
+    context.chat_data.pop(CONTEXT_KEY, None)
+    await update.message.reply_text("Started a new conversation.")
