@@ -29,7 +29,7 @@ service = AgentService(
     pool,
     tool_config=ToolConfig(
         builtins=list(BuiltinTool),
-        mcp_config=Path(__file__).with_name("mcp.json"),
+        mcp_servers=ToolConfig.mcps_from(Path(__file__).with_name("mcp.json")),
         local_tools={"chat_tools": [get_time]},
     ),
 )

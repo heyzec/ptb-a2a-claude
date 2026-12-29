@@ -41,8 +41,14 @@ class ToolConfig:
     """Configures what tools (e.g. built-ins, MCPs) a run may use."""
 
     builtins: list[BuiltinTool] = field(default_factory=list)
-    mcp_config: Path | None = None
+    mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     local_tools: dict[str, list[SdkMcpTool[Any]]] = field(default_factory=dict)
+
+    @staticmethod
+    def mcps_from(path: Path | str) -> dict[str, McpServerConfig]:
+        """Read the `mcpServers` map from a JSON file.
+        File should follow the semi-standardised `mcpServers` format."""
+        return json.loads(Path(path).read_text())["mcpServers"]
 
 
 class ToolBuilder:
@@ -54,21 +60,21 @@ class ToolBuilder:
     def from_config(cls, tool_config: ToolConfig | None = None) -> ToolBuilder:
         tool_config = tool_config or ToolConfig()
         return cls(
-            tool_config.builtins, tool_config.mcp_config, tool_config.local_tools
+            tool_config.builtins, tool_config.mcp_servers, tool_config.local_tools
         )
 
     def __init__(
         self,
         selected_tools: list[BuiltinTool],
-        mcp_config: Path | None = None,
+        mcp_servers: dict[str, McpServerConfig] | None = None,
         local_tools: dict[str, list[SdkMcpTool[Any]]] | None = None,
     ) -> None:
         # Runtime check enums are valid
         self._selected_tools: list[BuiltinTool] = [
             BuiltinTool(tool) for tool in selected_tools
         ]
-        # File should follow the semi-standardised `mcpServers` format
-        self._mcp_config: Path | None = mcp_config
+        # External servers, as given by the caller
+        self._mcp_servers: dict[str, McpServerConfig] = dict(mcp_servers or {})
         # In-process servers, built once from the caller's groups
         self._in_process: dict[str, McpServerConfig] = {
             **{
@@ -82,17 +88,11 @@ class ToolBuilder:
         return [tool.value for tool in self._selected_tools]
 
     def build_mcp_servers(self) -> dict[str, McpServerConfig]:
-        """All servers for a run: the in-process ones, then those in the config file's "mcpServers" map."""
-        # The config file is read per message, so edits apply without a restart
-        remote = (
-            {}
-            if self._mcp_config is None
-            else json.loads(self._mcp_config.read_text())["mcpServers"]
-        )
-        duplicates = self._in_process.keys() & remote.keys()
+        """All servers for a run: the in-process ones, then the inline ones."""
+        duplicates = self._in_process.keys() & self._mcp_servers.keys()
         if duplicates:
             raise ValueError(f"MCP server names defined twice: {sorted(duplicates)}")
-        return {**self._in_process, **remote}
+        return {**self._in_process, **self._mcp_servers}
 
     # ================================================================================
     # See https://code.claude.com/docs/en/agent-sdk/permissions on ordering
