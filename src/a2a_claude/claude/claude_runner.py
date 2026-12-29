@@ -100,8 +100,8 @@ class ClaudeRunner:
             # Built-in tools selected for this run; none by default
             tools=self._tool_builder.build_tools(),
             mcp_servers=self._tool_builder.build_mcp_servers(),
-            # Only the servers above; ignore the user's own and project MCP configs
-            strict_mcp_config=True,
+            # Only the servers above unless extra tools are allowed
+            strict_mcp_config=self._tool_builder.build_strict_mcp_config(),
             # ========================================
             # Tool approvals
             # ========================================
