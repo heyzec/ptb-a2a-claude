@@ -1,14 +1,22 @@
 import asyncio
+import logging
 import time
+from collections.abc import MutableMapping
+from typing import Any
 
-from telegram import Update
+from telegram import Message, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, RetryAfter
-from telegram.ext import BaseHandler, CallbackContext
+from telegram.ext import CallbackContext
 
 from .agent_client import AgentClient
 from .events import Answer, ContextAssigned, Step
 from .markdown import to_markdown_v2
+
+logger = logging.getLogger(__name__)
+
+# Mapping type of the bot's chat_data and bot_data
+Store = MutableMapping[str, Any]
 
 # chat_data key holding the server's contextId for this chat
 CONTEXT_KEY = "a2a_context_id"
@@ -40,41 +48,47 @@ async def _edit(message, text: str) -> bool:
         return False
 
 
-class A2AHandler(BaseHandler):
-    """Handler for a Telegram chat to talk to an A2A agent, with live progress."""
+class AgentReplier[CD: Store, BD: Store]:
+    """Talks to an A2A agent for a Telegram chat, with live progress."""
 
     def __init__(self, client: AgentClient) -> None:
-        self._client = client
-        # The base callback is unused: handle_update below is overridden and does the work.
-        super().__init__(self.handle_update)
+        self._client: AgentClient = client
 
-    def check_update(self, update: object) -> bool:
-        return (
-            isinstance(update, Update)
-            and update.message is not None
-            and update.message.text is not None
-            and not update.message.text.startswith("/")
-        )
-
-    async def handle_update(
-        self, update: Update, application, check_result, context: CallbackContext
+    async def callback(
+        self, update: Update, context: CallbackContext[Any, Any, CD, BD]
     ) -> None:
-        chat_id = update.effective_chat.id
-        await context.bot.send_chat_action(chat_id, ChatAction.TYPING)
-        placeholder = await update.message.reply_text("Working...")
+        """Handler callback compatible with python-telegram-bot."""
+        message = update.message
+        if message is None or message.text is None or context.chat_data is None:
+            logger.warning(
+                "Skipping update %s: no text message or chat data", update.update_id
+            )
+            return
+        await self.converse(message.text, message, context.chat_data, context.bot_data)
+
+    async def converse(
+        self,
+        text: str,
+        message: Message,
+        chat_data: CD,
+        bot_data: BD,
+    ) -> None:
+        """Send text to the agent and reply to message with live progress and the answer."""
+        await message.chat.send_action(ChatAction.TYPING)
+        placeholder = await message.reply_text(PROGRESS_HEADER)
 
         # One entry per tool call, keyed by its ID, so a done step replaces its running line.
         # Plain progress lines get their own keys. Dicts keep insertion order.
         entries: dict[str, str] = {}
         answer = ""
-        text = last_text = PROGRESS_HEADER
+        progress_text = last_text = PROGRESS_HEADER
         last_edit = 0.0
-        context_id = context.chat_data.get(CONTEXT_KEY)  # None: new conversation
-        async for item in self._client.progress(context_id, update.message.text):
+        context_id = chat_data.get(CONTEXT_KEY)  # None: new conversation
+        async for item in self._client.progress(context_id, text):
             if isinstance(item, ContextAssigned):
-                context.chat_data[CONTEXT_KEY] = item.context_id
-                chat = update.effective_chat
-                context.bot_data.setdefault(CONTEXTS_KEY, {})[item.context_id] = (
+                chat_data[CONTEXT_KEY] = item.context_id
+                chat = message.chat
+                bot_data.setdefault(CONTEXTS_KEY, {})[item.context_id] = (
                     chat.title
                     or chat.full_name  # group title, or the user's name in a DM
                 )
@@ -86,24 +100,20 @@ class A2AHandler(BaseHandler):
                 entries[item.payload["id"]] = _step_line(item)
             else:
                 entries[f"line-{len(entries)}"] = item.text[:160]
-            text = PROGRESS_HEADER + "\n" + "\n".join(entries.values())
+            progress_text = PROGRESS_HEADER + "\n" + "\n".join(entries.values())
             if (
-                text != last_text
+                progress_text != last_text
                 and time.monotonic() - last_edit >= EDIT_GAP
-                and await _edit(placeholder, text)
+                and await _edit(placeholder, progress_text)
             ):
-                last_text, last_edit = text, time.monotonic()
+                last_text, last_edit = progress_text, time.monotonic()
 
         # The throttle can skip the last update, so flush the final state before the answer.
-        if text != last_text:
-            await _edit(placeholder, text)
+        if progress_text != last_text:
+            await _edit(placeholder, progress_text)
 
         # Where the answer goes: a new message, or a replacement of the progress message.
-        send = (
-            update.message.reply_text
-            if ANSWER_AS_NEW_MESSAGE
-            else placeholder.edit_text
-        )
+        send = message.reply_text if ANSWER_AS_NEW_MESSAGE else placeholder.edit_text
         try:
             await send(to_markdown_v2(answer), parse_mode=ParseMode.MARKDOWN_V2)
         except BadRequest as exc:
@@ -112,13 +122,17 @@ class A2AHandler(BaseHandler):
             await send(answer)
 
 
-async def reset_conversation(update: Update, context: CallbackContext) -> None:
+async def reset_conversation[CD: Store](
+    update: Update, context: CallbackContext[Any, Any, CD, Any]
+) -> None:
     """Forget this chat's context; next message starts a new conversation."""
     context.chat_data.pop(CONTEXT_KEY, None)
     await update.message.reply_text("Started a new conversation.")
 
 
-async def switch_conversation(update: Update, context: CallbackContext) -> None:
+async def switch_conversation[CD: Store, BD: Store](
+    update: Update, context: CallbackContext[Any, Any, CD, BD]
+) -> None:
     """Lists every chat's conversations or > moves this chat to number n."""
     contexts: dict[str, str] = context.bot_data.get(CONTEXTS_KEY, {})
     ids = list(contexts)

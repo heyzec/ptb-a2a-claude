@@ -1,4 +1,4 @@
-"""Progress events that AgentClient.progress() yields to A2AHandler."""
+"""Progress events that AgentClient.progress() yields to AgentReplier."""
 
 from __future__ import annotations
 

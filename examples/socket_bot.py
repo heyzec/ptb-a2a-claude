@@ -2,15 +2,19 @@
 
 import os
 
-from telegram.ext import Application
+from telegram.ext import Application, MessageHandler, filters
 
-from ptb_a2a import A2AHandler, AgentClient
+from ptb_a2a import AgentClient, AgentReplier
 
 
 async def post_init(app: Application) -> None:
-    client = await AgentClient.connect(f"http://{os.environ['A2A_HOST']}:{os.environ['A2A_PORT']}")
+    client = await AgentClient.connect(
+        f"http://{os.environ['A2A_HOST']}:{os.environ['A2A_PORT']}"
+    )
     # register handler only after connecting to A2A
-    app.add_handler(A2AHandler(client))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, AgentReplier(client).callback)
+    )
 
 
 def main() -> None:
