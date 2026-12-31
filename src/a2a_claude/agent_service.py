@@ -54,11 +54,11 @@ class AgentService:
         url: str = "",
         tool_config: ToolConfig | None = None,
     ) -> None:
-        self._pool = pool
-        runner = ClaudeRunner(config, DbSessionStore(pool), tool_config)
-        self.card = build_card(url)
-        self._request_handler = DefaultRequestHandler(
-            agent_executor=ClaudeExecutor(runner, ContextStore(pool)),
+        self._pool: AsyncConnectionPool = pool
+        self._runner: ClaudeRunner = ClaudeRunner(config, DbSessionStore(pool), tool_config)
+        self.card: AgentCard = build_card(url)
+        self._request_handler: DefaultRequestHandler = DefaultRequestHandler(
+            agent_executor=ClaudeExecutor(self._runner, ContextStore(pool)),
             task_store=DbTaskStore(pool),
             agent_card=self.card,
         )
@@ -71,6 +71,7 @@ class AgentService:
         await self._pool.open()
 
     async def close(self) -> None:
+        await self._runner.close()
         await self._pool.close()
 
     def run(self, host: str = "127.0.0.1", port: int = 9999) -> None:

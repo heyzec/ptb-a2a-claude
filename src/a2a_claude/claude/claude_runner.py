@@ -60,7 +60,7 @@ class Turn:
 
 
 class ClaudeRunner:
-    """Stateless runner (wrt to session)"""
+    """Runs turns. Keeps one connected client per conversation, so MCP servers stay up between turns."""
 
     # Note: Each AgentService creates this class once.
 
@@ -73,6 +73,8 @@ class ClaudeRunner:
         self._config = config or ClaudeConfig()
         self._store = session_store
         self._tool_builder = ToolBuilder.from_config(tool_config)
+        # session_id -> connected client for that Claude session
+        self._clients: dict[str, ClaudeSDKClient] = {}
 
     def _options(self, session_id: str | None) -> ClaudeAgentOptions:
         config = self._config
@@ -114,84 +116,111 @@ class ClaudeRunner:
             # ========================================
         )
 
+    async def _client_for(self, session_id: str | None) -> ClaudeSDKClient:
+        """The cached client for session_id, or a new one that resumes it."""
+        client = self._clients.get(session_id) if session_id else None
+        if client is None:
+            client = ClaudeSDKClient(self._options(session_id))
+            await client.connect()
+        return client
+
+    async def close(self) -> None:
+        """Disconnect every cached client."""
+        for client in self._clients.values():
+            await client.disconnect()
+        self._clients.clear()
+
     async def stream(
         self, prompt: str, session_id: str | None = None
     ) -> AsyncIterator[Event]:
         """One turn as events, in order: thinking, tool calls, text, then Done."""
-        async with ClaudeSDKClient(self._options(session_id)) as client:
-            await client.query(prompt)
-            logger.debug("query sent: %d chars", len(prompt))
-            pending_tools: dict[
-                str, str
-            ] = {}  # tool_use_id -> tool name, to label results
-            async for message in client.receive_response():
-                log_or_not = {
-                    ("SystemMessage", "thinking_tokens"): None,
-                    ("StreamEvent"): None,
-                    ("RateLimitEvent"): None,  # even when allowed, it will be given
-                }
-                if not (
-                    type(message).__name__ in log_or_not
-                    or (
-                        hasattr(message, "subtype")
-                        and (
-                            type(message).__name__,
-                            message.subtype,
-                        )
-                        in log_or_not
-                    )
-                ):
-                    logger.debug(
-                        "sdk message: %s %s", type(message).__name__, _summary(message)
-                    )
+        client = await self._client_for(session_id)
+        done: Done | None = None
+        try:
+            async for event in self._turn_events(client, prompt):
+                if isinstance(event, Done):
+                    done = event
+                yield event
+        except BaseException:
+            # The client may be broken or mid-turn, so drop it; the next turn reconnects.
+            await client.disconnect()
+            raise
+        if done is None:
+            await client.disconnect()
+        else:
+            self._clients[done.session_id] = client
 
-                if isinstance(message, AssistantMessage):
-                    for block in message.content:
-                        if isinstance(block, ThinkingBlock):
-                            # logger.debug(
-                            #     "thinking block: %r signature_len=%d",
-                            #     block.thinking,
-                            #     len(block.signature or ""),
-                            # )
-                            yield Thinking(block.thinking)
-                        elif isinstance(block, ToolUseBlock):
-                            pending_tools[block.id] = block.name
-                            logger.debug(
-                                "tool call: %s id=%s input=%s",
-                                block.name,
-                                block.id,
-                                block.input,
-                            )
-                            yield ToolCall(block.id, block.name, block.input)
-                        elif isinstance(block, TextBlock):
-                            logger.debug("text block: %d chars", len(block.text))
-                            yield Text(block.text)
-                elif isinstance(message, UserMessage) and isinstance(
-                    message.content, list
-                ):
-                    for block in message.content:
-                        if isinstance(block, ToolResultBlock):
-                            name = pending_tools.pop(block.tool_use_id, "unknown")
-                            output = _tool_text(block.content)
-                            logger.debug(
-                                "tool result: %s id=%s is_error=%s content=%r",
-                                name,
-                                block.tool_use_id,
-                                block.is_error,
-                                output,
-                            )
-                            yield ToolResult(
-                                block.tool_use_id, name, output, bool(block.is_error)
-                            )
-                elif isinstance(message, ResultMessage):
-                    if message.is_error:
-                        raise RuntimeError(
-                            (message.result or message.subtype)
-                            or "Claude returned no result."
-                        )
-                    yield Done(
-                        session_id=message.session_id, result=message.result or ""
+    async def _turn_events(
+        self, client: ClaudeSDKClient, prompt: str
+    ) -> AsyncIterator[Event]:
+        """Send one prompt and yield multiple events from the turn."""
+        await client.query(prompt)
+        logger.debug("query sent: %d chars", len(prompt))
+        pending_tools: dict[str, str] = {}  # tool_use_id -> tool name, to label results
+        async for message in client.receive_response():
+            log_or_not = {
+                ("SystemMessage", "thinking_tokens"): None,
+                ("StreamEvent"): None,
+                ("RateLimitEvent"): None,  # even when allowed, it will be given
+            }
+            if not (
+                type(message).__name__ in log_or_not
+                or (
+                    hasattr(message, "subtype")
+                    and (
+                        type(message).__name__,
+                        message.subtype,
                     )
+                    in log_or_not
+                )
+            ):
+                logger.debug(
+                    "sdk message: %s %s", type(message).__name__, _summary(message)
+                )
+
+            if isinstance(message, AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, ThinkingBlock):
+                        # logger.debug(
+                        #     "thinking block: %r signature_len=%d",
+                        #     block.thinking,
+                        #     len(block.signature or ""),
+                        # )
+                        yield Thinking(block.thinking)
+                    elif isinstance(block, ToolUseBlock):
+                        pending_tools[block.id] = block.name
+                        logger.debug(
+                            "tool call: %s id=%s input=%s",
+                            block.name,
+                            block.id,
+                            block.input,
+                        )
+                        yield ToolCall(block.id, block.name, block.input)
+                    elif isinstance(block, TextBlock):
+                        logger.debug("text block: %d chars", len(block.text))
+                        yield Text(block.text)
+            elif isinstance(message, UserMessage) and isinstance(message.content, list):
+                for block in message.content:
+                    if isinstance(block, ToolResultBlock):
+                        name = pending_tools.pop(block.tool_use_id, "unknown")
+                        output = _tool_text(block.content)
+                        logger.debug(
+                            "tool result: %s id=%s is_error=%s content=%r",
+                            name,
+                            block.tool_use_id,
+                            block.is_error,
+                            output,
+                        )
+                        yield ToolResult(
+                            block.tool_use_id, name, output, bool(block.is_error)
+                        )
+            elif isinstance(message, ResultMessage):
+                if message.is_error:
+                    raise RuntimeError(
+                        (message.result or message.subtype)
+                        or "Claude returned no result."
+                    )
+                yield Done(session_id=message.session_id, result=message.result or "")
 
     async def run(self, prompt: str, session_id: str | None = None) -> Turn:
         """One turn collected into its final text and session ID."""
