@@ -60,7 +60,7 @@
 
         env = {
           UV_NO_SYNC = "1"; # uv to not install .venv (same as --no-sync)
-          UV_PYTHON = pythonEnv.python.interpreter; # uv to use Nix's interpreter (must match mkVenv)
+          UV_PYTHON = pythonEnv.python.interpreter; # uv to use Nix's interpreter (must match venv)
           UV_PYTHON_DOWNLOADS = "never"; # uv to not manage Python interpreters
         };
 

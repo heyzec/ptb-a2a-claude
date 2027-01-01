@@ -104,6 +104,10 @@ class ClaudeRunner:
             mcp_servers=self._tool_builder.build_mcp_servers(),
             # Only the servers above unless extra tools are allowed
             strict_mcp_config=self._tool_builder.build_strict_mcp_config(),
+            # We use plugins to load skills
+            plugins=self._tool_builder.build_plugins(),
+            # Enable only the skills we bundled (this also allows the Skill tool)
+            skills=self._tool_builder.build_skills(),
             # ========================================
             # Tool approvals
             # ========================================
@@ -129,6 +133,7 @@ class ClaudeRunner:
         for client in self._clients.values():
             await client.disconnect()
         self._clients.clear()
+        self._tool_builder.close()
 
     async def stream(
         self, prompt: str, session_id: str | None = None

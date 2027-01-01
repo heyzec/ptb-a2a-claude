@@ -1,10 +1,12 @@
 """Telegram bot with the agent in the same process. No server is needed."""
 
+import logging
 import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from lib.logging_setup import setup_logging
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
@@ -25,12 +27,16 @@ pool = AsyncConnectionPool[AsyncConnection[TupleRow]](
     os.environ["DATABASE_URL"], kwargs={"connect_timeout": 10}, open=False
 )
 service = AgentService(
-    ClaudeConfig(system_prompt=SYSTEM_PROMPT, project_dir=Path.cwd()),
+    ClaudeConfig(
+        system_prompt=SYSTEM_PROMPT,
+        project_dir=Path.cwd(),
+    ),
     pool,
     tool_config=ToolConfig(
         builtins=list(BuiltinTool),
         mcp_servers=ToolConfig.mcps_from(Path(__file__).with_name("mcp.json")),
         local_tools={"chat_tools": [get_time]},
+        skill_dirs={"ptb-skills": Path(__file__).parent / "skills"},
     ),
 )
 
@@ -50,6 +56,8 @@ async def post_shutdown(app: Application) -> None:
 
 
 def main() -> None:
+    # INFO for everything; DEBUG for our packages; httpx quiet
+    setup_logging("a2a_claude", {"ptb_a2a": logging.DEBUG, "httpx": logging.WARNING})
     app = (
         Application.builder()
         .token(os.environ["TELE_API_TOKEN"])

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -16,8 +19,11 @@ from claude_agent_sdk import (
     McpServerConfig,
     PermissionResultAllow,
     SdkMcpTool,
+    SdkPluginConfig,
     create_sdk_mcp_server,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class BuiltinTool(StrEnum):
@@ -36,6 +42,8 @@ class BuiltinTool(StrEnum):
     # Web
     WEB_FETCH = "WebFetch"
     WEB_SEARCH = "WebSearch"
+    # Skills
+    SKILL = "Skill"
 
 
 def _expand(value: Any) -> Any:
@@ -49,6 +57,18 @@ def _expand(value: Any) -> Any:
     return value
 
 
+def _build_skill_bundle(namespace: str, skill_dir: Path) -> Path:
+    """Copy one folder's skills into a temporary local plugin named after the namespace."""
+    bundle = Path(tempfile.mkdtemp(prefix="ptb-skills-", dir="/tmp"))
+    (bundle / ".claude-plugin").mkdir()
+    manifest = {"name": namespace, "version": "0.1.0"}
+    (bundle / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest))
+    for skill in skill_dir.glob("*"):
+        if skill.is_dir():
+            shutil.copytree(skill, bundle / "skills" / skill.name)
+    return bundle
+
+
 @dataclass(frozen=True)
 class ToolConfig:
     """Configures what tools (e.g. built-ins, MCPs) a run may use."""
@@ -59,6 +79,8 @@ class ToolConfig:
     # Tools beyond the configured servers, by full name or glob, e.g. "mcp__claude_ai_Gmail__*".
     # These come from sources that non-strict MCP config loads, such as claude.ai connectors.
     allowed_extra_tools: list[str] = field(default_factory=list)
+    # namespace -> folder: each <name>/SKILL.md in the folder loads as "<namespace>:<name>"
+    skill_dirs: dict[str, Path] = field(default_factory=dict)
 
     @staticmethod
     def mcps_from(path: Path | str) -> dict[str, McpServerConfig]:
@@ -80,6 +102,7 @@ class ToolBuilder:
             tool_config.mcp_servers,
             tool_config.local_tools,
             tool_config.allowed_extra_tools,
+            tool_config.skill_dirs,
         )
 
     def __init__(
@@ -88,6 +111,7 @@ class ToolBuilder:
         mcp_servers: dict[str, McpServerConfig] | None = None,
         local_tools: dict[str, list[SdkMcpTool[Any]]] | None = None,
         allowed_extra_tools: list[str] | None = None,
+        skill_dirs: dict[str, Path] | None = None,
     ) -> None:
         # Runtime check enums are valid
         self._selected_tools: list[BuiltinTool] = [
@@ -104,10 +128,38 @@ class ToolBuilder:
                 for name, tools in (local_tools or {}).items()
             },
         }
+        # One plugin per namespace, each a temporary copy of its skills; removed in close()
+        self._skill_bundles: dict[str, Path] = {
+            namespace: _build_skill_bundle(namespace, skill_dir)
+            for namespace, skill_dir in (skill_dirs or {}).items()
+        }
+        # Only these skills are enabled, so the CLI's built-in skills stay hidden
+        self._skill_names: list[str] = [
+            f"{namespace}:{skill.name}"
+            for namespace, bundle in self._skill_bundles.items()
+            for skill in sorted((bundle / "skills").glob("*"))
+            if skill.is_dir()
+        ]
 
     def build_tools(self) -> list[str]:
         """The built-in tools this run may use, by their Claude Code names."""
         return [tool.value for tool in self._selected_tools]
+
+    def build_plugins(self) -> list[SdkPluginConfig]:
+        """One local plugin per skill namespace."""
+        return [
+            {"type": "local", "path": str(bundle)}
+            for bundle in self._skill_bundles.values()
+        ]
+
+    def build_skills(self) -> list[str]:
+        """The skills to enable, by their namespaced names."""
+        return self._skill_names
+
+    def close(self) -> None:
+        """Delete the temporary skill plugins."""
+        for bundle in self._skill_bundles.values():
+            shutil.rmtree(bundle, ignore_errors=True)
 
     def build_strict_mcp_config(self) -> bool:
         # Strict unless extra tools are allowed.
@@ -136,6 +188,9 @@ class ToolBuilder:
             _context: Any,
         ) -> dict[str, Any]:
             name = input_data.get("tool_name", "")
+            logger.debug(
+                "pre tool use: %s input=%r", name, input_data.get("tool_input")
+            )
             if name in builtins or name.startswith(prefixes):
                 return {}
             if any(fnmatchcase(name, pattern) for pattern in allowed_extra_tools):
