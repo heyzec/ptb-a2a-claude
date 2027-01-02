@@ -17,7 +17,7 @@ from google.protobuf.json_format import MessageToDict
 
 from extensions.tool_progress import ToolProgressExtension
 
-from .events import AgentEvent, Answer, ContextAssigned, Line, Step
+from .events import AgentEvent, Answer, ContextAssigned, Line, Started, Step
 from .local_a2a_client import LocalA2AClient
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 class AgentClient:
     def __init__(self, client: Client | LocalA2AClient) -> None:
-        self._client = client
+        self._client: Client | LocalA2AClient = client
 
     @classmethod
     async def connect(cls, url: str, streaming: bool = True) -> AgentClient:
@@ -63,8 +63,13 @@ class AgentClient:
         # TODO(claude): request the tool-progress extension here
         events = self._client.send_message(SendMessageRequest(message=message))
         answer: list[str] = []
+        started = False
+
         async for event in events:
             logger.debug("a2a event: %s", MessageToDict(event))
+            if not started:
+                started = True
+                yield Started()
             kind = event.WhichOneof("payload")
             if context_id is None and kind is not None:
                 context_id = getattr(

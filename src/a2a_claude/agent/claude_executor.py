@@ -15,7 +15,7 @@ from a2a.utils.errors import UnsupportedOperationError
 from extensions.base import JsonObject
 from extensions.tool_progress import ToolProgressExtension
 
-from ..claude.claude_runner import ClaudeRunner
+from ..claude.claude_runner import SILENCE_MARKER, ClaudeRunner
 from ..claude.events import Done, ToolCall, ToolResult
 from .context_store import ContextStore
 
@@ -70,8 +70,10 @@ class ClaudeExecutor(AgentExecutor):
             return
 
         await self._contexts.save(task.context_id, done.session_id)
+        # Claude's silence marker goes out as an empty artifact, so the marker never reaches the client
+        answer = "" if done.result.strip() == SILENCE_MARKER else done.result
         await updater.add_artifact(
-            parts=[new_text_part(done.result, media_type="text/plain")], name="result"
+            parts=[new_text_part(answer, media_type="text/plain")], name="result"
         )
         await updater.complete()
 

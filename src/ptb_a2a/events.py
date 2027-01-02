@@ -7,6 +7,11 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class Started:
+    """First event from the server; server has accepted the message."""
+
+
+@dataclass(frozen=True)
 class ContextAssigned:
     """When the server assigns a contextId."""
 
@@ -34,4 +39,4 @@ class Answer:
     text: str
 
 
-AgentEvent = ContextAssigned | Step | Line | Answer
+AgentEvent = Started | ContextAssigned | Step | Line | Answer

@@ -27,6 +27,16 @@ from .tools import ToolBuilder, ToolConfig
 
 logger = logging.getLogger(__name__)
 
+# Claude's answer meaning "send nothing". The executor turns it into an empty artifact.
+SILENCE_MARKER = "<silent/>"
+SILENCE_INSTRUCTION = f"""When you have nothing to say, for example because the user asked you not to \
+reply, answer with exactly {SILENCE_MARKER} and nothing else."""
+
+
+def _system_prompt(base: str | None) -> str:
+    """Configured system prompt from both user and this library."""
+    return "\n\n".join(part for part in (base, SILENCE_INSTRUCTION) if part)
+
 
 def _summary(message: Any) -> str:
     """A short description of an SDK message, for debug logs."""
@@ -84,7 +94,7 @@ class ClaudeRunner:
             # ========================================
             cli_path=config.cli_path,
             cwd=config.project_dir or Path.cwd(),
-            system_prompt=config.system_prompt,
+            system_prompt=_system_prompt(config.system_prompt),
             # Empty list skips CLAUDE.md and settings files
             setting_sources=[],
             # effort="high",  # testing
